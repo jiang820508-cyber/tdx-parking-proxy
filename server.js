@@ -12,7 +12,7 @@ const rate = new Map();
 function clean(v, n=120){ return typeof v==='string' ? v.slice(0,n) : v; }
 async function saveReport(r){
   if (SUPABASE_URL && SUPABASE_KEY) {
-    const resp = await fetch(SUPABASE_URL.replace(/\/$/,'') + '/rest/v1/parking_reports', {method:'POST', headers:{apikey:SUPABASE_KEY, Authorization:'Bearer '+SUPABASE_KEY, 'Content-Type':'application/json', Prefer:'return=minimal'}, body:JSON.stringify(r)});
+    const resp = await fetch(SUPABASE_URL.replace(/\/$/,'') + '/rest/v1/parking_reports', {method:'POST', headers:{apikey:SUPABASE_KEY, 'Content-Type':'application/json', Prefer:'return=minimal'}, body:JSON.stringify(r)});
     if(!resp.ok) throw new Error('report db failed '+resp.status);
     return 'db';
   }
@@ -20,7 +20,7 @@ async function saveReport(r){
 }
 async function listReports(limit){
   if (SUPABASE_URL && SUPABASE_KEY) {
-    const resp = await fetch(SUPABASE_URL.replace(/\/$/,'') + '/rest/v1/parking_reports?select=*&order=created_at.desc&limit='+limit, {headers:{apikey:SUPABASE_KEY, Authorization:'Bearer '+SUPABASE_KEY}});
+    const resp = await fetch(SUPABASE_URL.replace(/\/$/,'') + '/rest/v1/parking_reports?select=*&order=created_at.desc&limit='+limit, {headers:{apikey:SUPABASE_KEY}});
     if(!resp.ok) throw new Error('report db failed '+resp.status);
     return await resp.json();
   }
