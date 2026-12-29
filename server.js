@@ -72,13 +72,13 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/report' && req.method === 'POST') {
       const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
       const now = Date.now(); const hits = (rate.get(ip)||[]).filter(t=>now-t<60000);
-      if (hits.length >= 30) { res.statusCode=429; return res.end(JSON.stringify({error:'too many reports'})); }
+      if (hits.length >= 10) { res.statusCode=429; return res.end(JSON.stringify({error:'too many reports'})); }
       hits.push(now); rate.set(ip,hits);
       const body = JSON.parse(await readBody(req) || '{}');
       const allowed = ['available','full','left','driving','circling','parked'];
       if (!allowed.includes(body.type)) { res.statusCode=400; return res.end(JSON.stringify({error:'bad type'})); }
-      const report = { type: body.type, city: clean(body.city,40)||null, district: clean(body.district,40)||null, segment_id: clean(body.segmentId,80)||null, segment_name: clean(body.segmentName,120)||null, predicted_probability: Number.isFinite(body.predictedProbability)?Math.max(0,Math.min(100,body.predictedProbability)):null, lat: Number.isFinite(body.lat)?Math.round(body.lat*10000)/10000:null, lng: Number.isFinite(body.lng)?Math.round(body.lng*10000)/10000:null, speed_kmh: Number.isFinite(body.speedKmh)?Math.round(body.speedKmh):null, source: clean(body.source,40)||'app' };
-      const storage = await saveReport(report);
+      if (checkCooldown(ip, clean(body.segmentId || body.segment_id,80), body.type, res)) return; const report = { type: body.type, city: clean(body.city,40)||null, district: clean(body.district,40)||null, segment_id: clean(body.segmentId,80)||null, segment_name: clean(body.segmentName,120)||null, predicted_probability: Number.isFinite(body.predictedProbability)?Math.max(0,Math.min(100,body.predictedProbability)):null, lat: Number.isFinite(body.lat)?Math.round(body.lat*10000)/10000:null, lng: Number.isFinite(body.lng)?Math.round(body.lng*10000)/10000:null, speed_kmh: Number.isFinite(body.speedKmh)?Math.round(body.speedKmh):null, source: clean(body.source,40)||'app' };
+      const storage = await saveReport(report); markCooldown(ip, clean(body.segmentId || body.segment_id,80), body.type);
       return res.end(JSON.stringify({ ok:true, storage }));
     }
     /* Public aggregate-only summary for the dashboard. Never return raw reports or location fields (lat/lng/segment_id/segment_name). Counts are based on the most recent 1000 reports. */ if (url.pathname === '/reports/summary' && req.method === 'GET') { const reports = await listReports(1000); const dayKey = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d); const today = dayKey(new Date()); const byType = {}; const cityCounts = {}; const dailyCounts = {}; let todayCount = 0; let latest = null; for (const r of reports) { const type = typeof r.type === 'string' && r.type ? r.type : 'unknown'; byType[type] = (byType[type] || 0) + 1; const city = typeof r.city === 'string' && r.city ? r.city : 'unknown'; cityCounts[city] = (cityCounts[city] || 0) + 1; const at = r.created_at ? new Date(r.created_at) : null; if (at && !isNaN(at)) { const day = dayKey(at); dailyCounts[day] = (dailyCounts[day] || 0) + 1; if (day === today) todayCount++; if (!latest || at > latest) latest = at; } } const last7Days = []; const base = new Date(today + 'T12:00:00Z'); for (let i = 6; i >= 0; i--) { const day = new Date(base.getTime() - i * 86400000).toISOString().slice(0, 10); last7Days.push({ date: day, count: dailyCounts[day] || 0 }); } const byCity = Object.entries(cityCounts).map(([city, count]) => ({ city, count })).sort((a, b) => b.count - a.count).slice(0, 10); return res.end(JSON.stringify({ total: reports.length, today: todayCount, byType, byCity, last7Days, latestReportAt: latest ? latest.toISOString() : null, generatedAt: new Date().toISOString(), limit: 1000 })); } if (url.pathname === '/reports' && req.method === 'GET') {
@@ -100,3 +100,30 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { res.statusCode = 502; res.end(JSON.stringify({ error: String(e) })); }
 });
 server.listen(PORT, () => console.log('TDX parking proxy listening on ' + PORT));
+
+// Anti-spam: 5-minute cooldown per IP + segment_id (IP + type when segment_id is empty).
+const cooldown = new Map();
+const COOLDOWN_MS = 5 * 60 * 1000;
+function cooldownKey(ip, segmentId, type) {
+  return ip + '|' + (segmentId || type);
+}
+function checkCooldown(ip, segmentId, type, res) {
+  const last = cooldown.get(cooldownKey(ip, segmentId, type));
+  if (!last) return false;
+  const remainingMs = COOLDOWN_MS - (Date.now() - last);
+  if (remainingMs <= 0) return false;
+  res.statusCode = 429;
+  res.end(JSON.stringify({ error: 'cooldown', retryAfterSeconds: Math.ceil(remainingMs / 1000) }));
+  return true;
+}
+function markCooldown(ip, segmentId, type) {
+  cooldown.set(cooldownKey(ip, segmentId, type), Date.now());
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, at] of cooldown) if (now - at >= COOLDOWN_MS) cooldown.delete(key);
+  for (const [ip, hits] of rate) {
+    const fresh = hits.filter(t => now - t < 60000);
+    if (fresh.length) rate.set(ip, fresh); else rate.delete(ip);
+  }
+}, 60000).unref();
